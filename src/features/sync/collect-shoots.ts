@@ -8,7 +8,7 @@ import {
   WestendAuthError,
   type WestendSession,
 } from '@/lib/westend-client';
-import type { Shoot, SubmissionSystem } from '@/types/westend';
+import type { Shoot, SubmissionStats, SubmissionSystem } from '@/types/westend';
 import {
   fetchSubmissionList,
   fetchSubmissionPhotos,
@@ -36,6 +36,7 @@ export type ShootsProgress = (
 
 export type ShootsResult = {
   shoots: Shoot[];
+  submissionStats: SubmissionStats;
   error: 'auth' | 'other' | null;
 };
 
@@ -137,12 +138,36 @@ export const collectShoots = async (
     }
 
     const shoots: Shoot[] = [];
+    const submissionStats: SubmissionStats = {
+      shoots: 0,
+      submitted: 0,
+      accepted: 0,
+      rejected: 0,
+    };
     for (const system of SYSTEMS) {
       const list = lists[system];
       if (!list) {
         // Not reachable this time: keep what the previous update found.
-        shoots.push(...previous.filter((s) => s.system === system));
+        const prevSystem = previous.filter((s) => s.system === system);
+        shoots.push(...prevSystem);
+        for (const s of prevSystem) {
+          submissionStats.shoots++;
+          submissionStats.submitted += s.submittedCount ?? s.acceptedCount;
+          submissionStats.accepted += s.acceptedCount;
+          submissionStats.rejected += s.rejectedCount ?? 0;
+        }
         continue;
+      }
+      for (const s of list) {
+        if (
+          s.state !== 'WITHDRAWN' &&
+          (s.acceptedCount > 0 || s.rejectedCount > 0)
+        ) {
+          submissionStats.shoots++;
+          submissionStats.submitted += s.submittedCount;
+          submissionStats.accepted += s.acceptedCount;
+          submissionStats.rejected += s.rejectedCount;
+        }
       }
       for (const s of list.filter(isShootSubmission)) {
         const id = shootId(system, s.number);
@@ -155,12 +180,14 @@ export const collectShoots = async (
           title: s.title,
           state: s.state,
           acceptedCount: s.acceptedCount,
+          submittedCount: s.submittedCount,
+          rejectedCount: s.rejectedCount,
           updatedAt: s.updatedAt,
           photoIds,
         });
       }
     }
-    return { shoots, error };
+    return { shoots, submissionStats, error };
   } finally {
     for (const session of Object.values(sessions)) await session?.close();
   }

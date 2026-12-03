@@ -40,7 +40,9 @@ export type SubmissionSummary = {
   title: string;
   /** E.g. `DONE`, `WITHDRAWN`, `EDITING`. */
   state: string | null;
+  submittedCount: number;
   acceptedCount: number;
+  rejectedCount: number;
   /** “Last Updated”, `YYYY-MM-DD`. */
   updatedAt: string | null;
 };
@@ -140,8 +142,12 @@ export const parseSubmissionList = (
       title: rowTitle(row) || `#${number}`,
       state: rowState(row),
       updatedAt: rowUpdatedAt(row),
+      submittedCount:
+        count(row.querySelector('.assetsCount')?.textContent) ?? 0,
       acceptedCount:
         count(row.querySelector('.assetsAccepted')?.textContent) ?? 0,
+      rejectedCount:
+        count(row.querySelector('.assetsRejected')?.textContent) ?? 0,
     });
   }
 

@@ -167,7 +167,7 @@ export const collectDataset = async (
       fetchedShoots: partial?.fetchedShoots,
     });
   }
-  const { shoots, error } = await collectShoots(
+  const { shoots, submissionStats, error } = await collectShoots(
     previous?.shoots ?? [],
     (step, done, total, avgRequestMs) =>
       onProgress({ step, done, total, avgRequestMs }),
@@ -182,7 +182,7 @@ export const collectDataset = async (
     }
   );
   await clearPartialSync();
-  return { ...data, shoots, shootsError: error };
+  return { ...data, shoots, submissionStats, shootsError: error };
 };
 
 const collectSalesAndPortfolio = async (

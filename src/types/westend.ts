@@ -56,6 +56,10 @@ export type Shoot = {
   state: string | null;
   /** Accepted images, as in the submission list. */
   acceptedCount: number;
+  /** Uploaded images, as in the submission list. */
+  submittedCount?: number;
+  /** Rejected images, as in the submission list. */
+  rejectedCount?: number;
   /** “Last Updated” in the submission list, `YYYY-MM-DD`. */
   updatedAt?: string | null;
   /** IDs of the accepted images (only they get a Westend61 image ID). */
@@ -85,6 +89,13 @@ export type ShootMerges = Record<string, string>;
  */
 export type HiddenChartYears = Record<string, string[]>;
 
+export type SubmissionStats = {
+  shoots: number;
+  submitted: number;
+  accepted: number;
+  rejected: number;
+};
+
 export type Dataset = {
   /** ISO timestamp of the last successful sync. */
   syncedAt: string;
@@ -96,6 +107,8 @@ export type Dataset = {
   portfolio: PortfolioItem[];
   /** Submissions with accepted images, from both submission systems. */
   shoots: Shoot[];
+  /** Aggregated acceptance stats across all reviewed submissions (including 0-accepted). */
+  submissionStats?: SubmissionStats;
   /**
    * Why the submissions could not be loaded this time (then `shoots` are the
    * ones from the previous update); `null` when they loaded fine.

@@ -59,6 +59,8 @@ export const StatsView = ({ dataset }: StatsViewProps) => {
   const missing = Math.round((stats.westendTotal - stats.revenue) * 100) / 100;
   const matchedShoots = stats.shoots.filter((s) => s.kind !== 'unmatched');
   const unmatched = stats.shoots.find((s) => s.kind === 'unmatched');
+  const subStats = dataset.submissionStats;
+  const reviewedCount = subStats ? subStats.accepted + subStats.rejected : 0;
 
   return (
     <div className={styles.stats}>
@@ -113,6 +115,34 @@ export const StatsView = ({ dataset }: StatsViewProps) => {
               ? '—'
               : formatMoney(stats.revenuePerPortfolioPhoto)}
           </div>
+        </div>
+        <div
+          className={styles.tile}
+          title={
+            subStats && reviewedCount > 0
+              ? t('stats.acceptanceHint', {
+                  shoots: subStats.shoots,
+                  submitted: subStats.submitted,
+                  accepted: subStats.accepted,
+                  rejected: subStats.rejected,
+                })
+              : undefined
+          }
+        >
+          <div className={styles.tile__label}>{t('stats.acceptanceRate')}</div>
+          <div className={styles.tile__value}>
+            {subStats && reviewedCount > 0
+              ? formatPercent(subStats.accepted / reviewedCount)
+              : '—'}
+          </div>
+          {subStats && reviewedCount > 0 && (
+            <div className={styles.tile__sub}>
+              {t('stats.acceptanceSub', {
+                accepted: subStats.accepted,
+                total: reviewedCount,
+              })}
+            </div>
+          )}
         </div>
       </div>
 
