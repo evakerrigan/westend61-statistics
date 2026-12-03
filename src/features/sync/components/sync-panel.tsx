@@ -1,16 +1,18 @@
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { Button } from '@/components/ui/button';
 import { LanguageToggle } from '@/components/ui/language-toggle';
 import { ThemeToggle } from '@/components/ui/theme-toggle';
 import { useI18n } from '@/hooks/use-i18n';
+import type { Translate } from '@/lib/i18n';
+import { loadPartialSync, saveDataset } from '@/lib/storage';
+import { formatErrorReport, logSyncEvent } from '@/lib/sync-log';
 import {
+  isExtensionContext,
+  SyncPausedError,
   WestendAuthError,
   WestendFormatError,
   WestendHttpError,
-  isExtensionContext,
 } from '@/lib/westend-client';
-import type { Translate } from '@/lib/i18n';
-import { saveDataset } from '@/lib/storage';
 import type { Dataset } from '@/types/westend';
 import { formatDate, formatTime } from '@/utils/format';
 import { collectDataset, type SyncProgress } from '../collect';
@@ -48,7 +50,22 @@ const errorMessage = (error: unknown, t: Translate) => {
   if (error instanceof WestendHttpError) {
     return t('sync.errorHttp', { status: error.status });
   }
-  return error instanceof Error ? error.message : String(error);
+  const msg = error instanceof Error ? error.message : String(error);
+  if (/failed to fetch|networkerror|no tab with id|tab was closed/i.test(msg)) {
+    return t('sync.errorNetwork');
+  }
+  return msg;
+};
+
+const formatDurationMs = (ms: number): string => {
+  const totalSec = Math.max(0, Math.ceil(ms / 1000));
+  const hours = Math.floor(totalSec / 3600);
+  const mins = Math.floor((totalSec % 3600) / 60);
+  const secs = totalSec % 60;
+  if (hours > 0) {
+    return `${hours}:${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}`;
+  }
+  return `${mins}:${String(secs).padStart(2, '0')}`;
 };
 
 export const SyncPanel = ({ dataset, onSynced }: SyncPanelProps) => {
@@ -56,20 +73,106 @@ export const SyncPanel = ({ dataset, onSynced }: SyncPanelProps) => {
   const syncedAt = dataset?.syncedAt ?? null;
   const [progress, setProgress] = useState<SyncProgress | null>(null);
   const [error, setError] = useState<unknown>(null);
+  const [paused, setPaused] = useState(false);
+  const [hasPartial, setHasPartial] = useState(false);
+  const [failedStep, setFailedStep] = useState<SyncProgress | null>(null);
+  const [copied, setCopied] = useState(false);
+  const abortRef = useRef<AbortController | null>(null);
   const canSync = isExtensionContext();
+
+  useEffect(() => {
+    let active = true;
+    loadPartialSync().then((p) => {
+      if (active) setHasPartial(Boolean(p));
+    });
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  useEffect(() => () => abortRef.current?.abort(), []);
 
   const handleSync = async () => {
     setError(null);
+    setPaused(false);
+    setFailedStep(null);
+    setCopied(false);
+    let lastStep = null as SyncProgress | null;
+    logSyncEvent(hasPartial ? 'resume sync' : 'start sync');
+
+    const controller = new AbortController();
+    abortRef.current = controller;
+    const onProgressUpdate = (nextProgress: SyncProgress) => {
+      if (lastStep?.step !== nextProgress.step) {
+        logSyncEvent(
+          `step=${nextProgress.step} (0/${nextProgress.total})`,
+          nextProgress.step
+        );
+      }
+      lastStep = nextProgress;
+      setProgress(nextProgress);
+    };
+
     try {
-      const next = await collectDataset(setProgress, dataset);
+      const next = await collectDataset(
+        onProgressUpdate,
+        dataset,
+        controller.signal
+      );
       await saveDataset(next);
+      logSyncEvent(
+        `sync complete: portfolio=${next.portfolio.length}, products=${next.products.length}, shoots=${next.shoots.length}`
+      );
+      setHasPartial(false);
       onSynced(next);
     } catch (e) {
-      setError(e);
+      if (e instanceof SyncPausedError) {
+        logSyncEvent('sync paused by user', lastStep?.step);
+        setPaused(true);
+        const p = await loadPartialSync();
+        setHasPartial(Boolean(p));
+      } else {
+        const errMsg = e instanceof Error ? e.message : String(e);
+        logSyncEvent(`sync failed: ${errMsg}`, lastStep?.step);
+        setFailedStep(lastStep);
+        setError(e);
+        const p = await loadPartialSync();
+        setHasPartial(Boolean(p));
+      }
     } finally {
+      abortRef.current = null;
       setProgress(null);
     }
   };
+
+  const handleCopyReport = async () => {
+    const report = formatErrorReport({
+      error,
+      step: failedStep?.step,
+      done: failedStep?.done,
+      total: failedStep?.total,
+      dataset,
+    });
+    try {
+      await navigator.clipboard.writeText(report);
+      setCopied(true);
+      setTimeout(() => setCopied(false), 2500);
+    } catch {
+      // Clipboard API may be blocked in restricted contexts.
+    }
+  };
+
+  const handlePause = () => {
+    abortRef.current?.abort();
+  };
+
+  const etaMs =
+    progress &&
+    progress.avgRequestMs &&
+    progress.total > progress.done &&
+    progress.total > 1
+      ? (progress.total - progress.done) * progress.avgRequestMs
+      : null;
 
   const percent = progress
     ? Math.min(
@@ -89,10 +192,17 @@ export const SyncPanel = ({ dataset, onSynced }: SyncPanelProps) => {
             <Button onClick={handleSync} disabled={!!progress || !canSync}>
               {progress
                 ? t('sync.loading')
-                : dataset
-                  ? t('sync.quick')
-                  : t('sync.first')}
+                : hasPartial
+                  ? t('sync.resume')
+                  : dataset
+                    ? t('sync.quick')
+                    : t('sync.first')}
             </Button>
+            {progress && (
+              <Button variant="secondary" onClick={handlePause}>
+                {t('sync.pause')}
+              </Button>
+            )}
             {syncedAt && (
               <div
                 className={styles.syncPanel__updated}
@@ -119,11 +229,11 @@ export const SyncPanel = ({ dataset, onSynced }: SyncPanelProps) => {
         <div className={styles.syncPanel__progress}>
           <div className={styles.syncPanel__progressLabel}>
             <span>{progressLabel(progress, t)}</span>
-            {progress.total > 1 && (
-              <span>
-                {progress.done} / {progress.total}
-              </span>
-            )}
+            <span>
+              {progress.total > 1 && `${progress.done} / ${progress.total}`}
+              {etaMs !== null &&
+                `${progress.total > 1 ? ' · ' : ''}${t('sync.eta', { time: formatDurationMs(etaMs) })}`}
+            </span>
           </div>
           <div className={styles.syncPanel__bar}>
             <div
@@ -135,10 +245,23 @@ export const SyncPanel = ({ dataset, onSynced }: SyncPanelProps) => {
         </div>
       )}
 
+      {paused && !progress && (
+        <p className={styles.syncPanel__paused}>{t('sync.paused')}</p>
+      )}
+
       {error !== null && (
-        <p role="alert" className={styles.syncPanel__error}>
-          {errorMessage(error, t)}
-        </p>
+        <div role="alert" className={styles.syncPanel__error}>
+          <p className={styles.syncPanel__errorText}>
+            {errorMessage(error, t)}
+          </p>
+          <button
+            type="button"
+            className={styles.syncPanel__copyBtn}
+            onClick={handleCopyReport}
+          >
+            {copied ? t('sync.reportCopied') : t('sync.copyReport')}
+          </button>
+        </div>
       )}
     </section>
   );

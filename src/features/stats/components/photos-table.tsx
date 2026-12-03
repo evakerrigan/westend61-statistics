@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { type ReactNode, useMemo, useState } from 'react';
 import { useI18n } from '@/hooks/use-i18n';
 import {
   COMPACT_QUERY,
@@ -17,6 +17,7 @@ import {
   partnerColumnCount,
 } from '../utils/partner-columns';
 import { shootTitle } from '../utils/shoot-labels';
+import { Pagination, TABLE_PAGE_SIZE } from './pagination';
 import { PartnerCells, PartnerHeaders } from './partner-columns';
 import { PhotoCards } from './photo-cards';
 import { SortHeader } from './sort-header';
@@ -28,13 +29,20 @@ type PhotosTableProps = {
   photos: PhotoStat[];
   shoots: ShootStat[];
   partners: string[];
+  toolbarEnd?: ReactNode;
 };
 
-export const PhotosTable = ({ photos, shoots, partners }: PhotosTableProps) => {
+export const PhotosTable = ({
+  photos,
+  shoots,
+  partners,
+  toolbarEnd,
+}: PhotosTableProps) => {
   const { t } = useI18n();
   const compact = useMediaQuery(COMPACT_QUERY);
   const mobile = useMediaQuery(MOBILE_QUERY);
   const [query, setQuery] = useState('');
+  const [page, setPage] = useState(1);
 
   const shootTitles = useMemo(
     () => new Map(shoots.map((s) => [s.key, shootTitle(s, t)])),
@@ -76,20 +84,38 @@ export const PhotosTable = ({ photos, shoots, partners }: PhotosTableProps) => {
     accessors,
     'revenue'
   );
+  const totalPages = Math.max(1, Math.ceil(sorted.length / TABLE_PAGE_SIZE));
+  const currentPage = Math.min(page, totalPages);
+  const paged = useMemo(
+    () =>
+      sorted.slice(
+        (currentPage - 1) * TABLE_PAGE_SIZE,
+        currentPage * TABLE_PAGE_SIZE
+      ),
+    [sorted, currentPage]
+  );
   const header = { sortKey, direction, onSort: toggle };
 
   return (
     <>
-      <input
-        type="search"
-        value={query}
-        onChange={(e) => setQuery(e.target.value)}
-        placeholder={t('photos.search')}
-        className={photoStyles.search}
-      />
+      <div className={photoStyles.toolbar}>
+        <input
+          type="search"
+          value={query}
+          onChange={(e) => {
+            setQuery(e.target.value);
+            setPage(1);
+          }}
+          placeholder={t('photos.search')}
+          className={photoStyles.search}
+        />
+        {toolbarEnd && (
+          <div className={photoStyles.toolbarEnd}>{toolbarEnd}</div>
+        )}
+      </div>
       {mobile ? (
         <PhotoCards
-          photos={sorted}
+          photos={paged}
           partners={partners}
           shootTitleOf={titleOf}
           emptyText={query ? t('details.nothingFound') : t('photos.empty')}
@@ -153,7 +179,7 @@ export const PhotosTable = ({ photos, shoots, partners }: PhotosTableProps) => {
                   </td>
                 </tr>
               )}
-              {sorted.map((photo) => (
+              {paged.map((photo) => (
                 <tr key={photo.product.id}>
                   <td className={styles.table__pinned}>
                     <img
@@ -200,6 +226,11 @@ export const PhotosTable = ({ photos, shoots, partners }: PhotosTableProps) => {
           </table>
         </TableWrap>
       )}
+      <Pagination
+        page={currentPage}
+        totalItems={sorted.length}
+        onPageChange={setPage}
+      />
     </>
   );
 };

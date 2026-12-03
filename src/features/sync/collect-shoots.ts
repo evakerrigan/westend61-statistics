@@ -2,6 +2,9 @@ import {
   INGESTION_NEO_ORIGIN,
   INGESTION_ORIGIN,
   openSession,
+  SyncPausedError,
+  throwIfAborted,
+  WESTEND_AVG_REQ_MS,
   WestendAuthError,
   type WestendSession,
 } from '@/lib/westend-client';
@@ -22,10 +25,13 @@ const SYSTEMS: SubmissionSystem[] = ['old', 'new'];
 export const shootId = (system: SubmissionSystem, number: number) =>
   `${system}:${number}`;
 
+const CHECKPOINT_EVERY = 10;
+
 export type ShootsProgress = (
   step: 'shootList' | 'shoots',
   done: number,
-  total: number
+  total: number,
+  avgRequestMs?: number
 ) => void;
 
 export type ShootsResult = {
@@ -58,7 +64,10 @@ const isUnchanged = (previous: Shoot | undefined, s: SubmissionSummary) =>
  */
 export const collectShoots = async (
   previous: Shoot[],
-  onProgress: ShootsProgress
+  onProgress: ShootsProgress,
+  signal?: AbortSignal,
+  savedFetched?: Record<string, string[]>,
+  onCheckpoint?: (fetched: Record<string, string[]>) => Promise<void>
 ): Promise<ShootsResult> => {
   const previousById = new Map(previous.map((s) => [s.id, s]));
   const sessions: Partial<Record<SubmissionSystem, WestendSession>> = {};
@@ -73,29 +82,38 @@ export const collectShoots = async (
   try {
     // 1. Both submission lists.
     for (const [i, system] of SYSTEMS.entries()) {
-      onProgress('shootList', i, SYSTEMS.length);
+      throwIfAborted(signal);
+      onProgress('shootList', i, SYSTEMS.length, WESTEND_AVG_REQ_MS);
       try {
         const session = await openSession(
           ORIGINS[system],
-          submissionStartPath[system]
+          submissionStartPath[system],
+          signal
         );
         sessions[system] = session;
         lists[system] = await fetchSubmissionList(session, system);
       } catch (e) {
+        if (e instanceof SyncPausedError) throw e;
         fail(e);
       }
     }
 
     // 2. Images of new or changed submissions.
+    const fetched = new Map<string, string[]>(
+      Object.entries(savedFetched ?? {})
+    );
     const withImages = SYSTEMS.flatMap((system) =>
       (lists[system] ?? []).filter(isShootSubmission)
     );
     const toFetch = withImages.filter(
-      (s) => !isUnchanged(previousById.get(shootId(s.system, s.number)), s)
+      (s) =>
+        !isUnchanged(previousById.get(shootId(s.system, s.number)), s) &&
+        !fetched.has(shootId(s.system, s.number))
     );
-    const fetched = new Map<string, string[]>();
+    let newlyFetched = 0;
     for (const [i, s] of toFetch.entries()) {
-      onProgress('shoots', i, toFetch.length);
+      throwIfAborted(signal);
+      onProgress('shoots', i, toFetch.length, WESTEND_AVG_REQ_MS);
       const session = sessions[s.system];
       if (!session) continue;
       try {
@@ -103,7 +121,17 @@ export const collectShoots = async (
           shootId(s.system, s.number),
           await fetchSubmissionPhotos(session, s.system, s.number)
         );
+        newlyFetched++;
+        if (newlyFetched % CHECKPOINT_EVERY === 0) {
+          await onCheckpoint?.(Object.fromEntries(fetched));
+        }
       } catch (e) {
+        if (e instanceof SyncPausedError) {
+          if (newlyFetched > 0) {
+            await onCheckpoint?.(Object.fromEntries(fetched));
+          }
+          throw e;
+        }
         fail(e);
       }
     }

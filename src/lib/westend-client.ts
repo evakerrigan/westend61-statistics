@@ -17,6 +17,19 @@ const WESTEND_TAB_PATH = '/photographers/dashboard?lang=en';
 // them, to keep the load on Westend61 low.
 const REQUEST_DELAY_MIN_MS = 1000;
 const REQUEST_DELAY_MAX_MS = 2000;
+export const WESTEND_AVG_REQ_MS =
+  (REQUEST_DELAY_MIN_MS + REQUEST_DELAY_MAX_MS) / 2 + 350;
+
+export class SyncPausedError extends Error {
+  constructor() {
+    super('Sync paused by user');
+    this.name = 'SyncPausedError';
+  }
+}
+
+export const throwIfAborted = (signal?: AbortSignal): void => {
+  if (signal?.aborted) throw new SyncPausedError();
+};
 
 /** Westend61 returned no data — usually the user is not logged in. */
 export class WestendAuthError extends Error {
@@ -47,12 +60,35 @@ export class WestendFormatError extends Error {
 export const isExtensionContext = (): boolean =>
   typeof chrome !== 'undefined' && !!chrome.scripting;
 
-const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+const sleepWithSignal = (ms: number, signal?: AbortSignal): Promise<void> => {
+  if (signal?.aborted) return Promise.reject(new SyncPausedError());
+  if (ms <= 0) return Promise.resolve();
 
-const pause = () =>
-  sleep(
+  return new Promise((resolve, reject) => {
+    const cleanup = () => {
+      clearTimeout(doneTimer);
+      signal?.removeEventListener('abort', onAbort);
+    };
+
+    const onAbort = () => {
+      cleanup();
+      reject(new SyncPausedError());
+    };
+
+    const doneTimer = setTimeout(() => {
+      cleanup();
+      resolve();
+    }, ms);
+
+    signal?.addEventListener('abort', onAbort, { once: true });
+  });
+};
+
+const pause = (signal?: AbortSignal) =>
+  sleepWithSignal(
     REQUEST_DELAY_MIN_MS +
-      Math.random() * (REQUEST_DELAY_MAX_MS - REQUEST_DELAY_MIN_MS)
+      Math.random() * (REQUEST_DELAY_MAX_MS - REQUEST_DELAY_MIN_MS),
+    signal
   );
 
 const waitForTabLoad = (tabId: number) =>
@@ -95,8 +131,10 @@ const isLoginUrl = (url: string) => /\/login\b|\/auth\b/i.test(url);
  */
 export const openSession = async (
   origin: string,
-  startPath: string
+  startPath: string,
+  signal?: AbortSignal
 ): Promise<WestendSession> => {
+  throwIfAborted(signal);
   const existing = await chrome.tabs.query({ url: `${origin}/*` });
   let tabId = existing.find((t) => t.status === 'complete')?.id;
   let createdTab = false;
@@ -108,19 +146,25 @@ export const openSession = async (
     });
     tabId = tab.id!;
     createdTab = true;
-    await waitForTabLoad(tabId);
-    // Not logged in there: the site sent the tab to a login page elsewhere,
-    // where the requests below would not reach.
-    const loaded = await chrome.tabs.get(tabId);
-    if (!loaded.url?.startsWith(`${origin}/`) || isLoginUrl(loaded.url)) {
-      await chrome.tabs.remove(tabId);
-      throw new WestendAuthError();
+    try {
+      await waitForTabLoad(tabId);
+      throwIfAborted(signal);
+      // Not logged in there: the site sent the tab to a login page elsewhere,
+      // where the requests below would not reach.
+      const loaded = await chrome.tabs.get(tabId);
+      if (!loaded.url?.startsWith(`${origin}/`) || isLoginUrl(loaded.url)) {
+        throw new WestendAuthError();
+      }
+    } catch (e) {
+      await chrome.tabs.remove(tabId).catch(() => undefined);
+      throw e;
     }
   }
 
   const targetTabId = tabId;
 
   const get = async (path: string, accept: string) => {
+    throwIfAborted(signal);
     const [injection] = await chrome.scripting.executeScript({
       target: { tabId: targetTabId },
       world: 'MAIN',
@@ -135,7 +179,7 @@ export const openSession = async (
       },
     });
 
-    await pause();
+    await pause(signal);
 
     const result = injection?.result;
     if (!result || result.status === 401 || result.status === 403) {
@@ -174,5 +218,5 @@ export const openSession = async (
 };
 
 /** A session in a www.westend61.de tab (sales, portfolio, dashboard). */
-export const openWestendSession = () =>
-  openSession(WESTEND_ORIGIN, WESTEND_TAB_PATH);
+export const openWestendSession = (signal?: AbortSignal) =>
+  openSession(WESTEND_ORIGIN, WESTEND_TAB_PATH, signal);

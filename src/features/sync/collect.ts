@@ -1,4 +1,13 @@
-import { openWestendSession } from '@/lib/westend-client';
+import {
+  clearPartialSync,
+  loadPartialSync,
+  savePartialSync,
+} from '@/lib/storage';
+import {
+  openWestendSession,
+  throwIfAborted,
+  WESTEND_AVG_REQ_MS,
+} from '@/lib/westend-client';
 import type { Dataset, PortfolioItem, Product, Sale } from '@/types/westend';
 import {
   type DashboardInfo,
@@ -25,6 +34,8 @@ export type SyncProgress = {
   step: SyncStep;
   done: number;
   total: number;
+  /** Average milliseconds per request for ETA calculation. */
+  avgRequestMs?: number;
 };
 
 type OnProgress = (progress: SyncProgress) => void;
@@ -58,12 +69,22 @@ const fetchAllSales = async (
     pageSize: REVENUE_PAGE_SIZE,
   };
 
-  onProgress({ step: 'sales', done: 0, total: 1 });
+  onProgress({
+    step: 'sales',
+    done: 0,
+    total: 1,
+    avgRequestMs: WESTEND_AVG_REQ_MS,
+  });
   const first = await fetchRevenuePage(session, query);
   const rows: RevenueRow[] = [...first.rows];
   const pages = Math.min(first.pageCount, MAX_REVENUE_PAGES);
   for (let page = 2; page <= pages; page++) {
-    onProgress({ step: 'sales', done: page - 1, total: pages });
+    onProgress({
+      step: 'sales',
+      done: page - 1,
+      total: pages,
+      avgRequestMs: WESTEND_AVG_REQ_MS,
+    });
     const next = await fetchRevenuePage(session, { ...query, page });
     if (!next.rows.length) break;
     rows.push(...next.rows);
@@ -82,7 +103,12 @@ const fetchPortfolio = async (
   let expected = info.imagesOnline ?? 0;
   for (let page = 1; page <= MAX_PORTFOLIO_PAGES; page++) {
     const pages = Math.max(page, Math.ceil(expected / PORTFOLIO_PAGE_SIZE));
-    onProgress({ step: 'portfolio', done: page - 1, total: pages });
+    onProgress({
+      step: 'portfolio',
+      done: page - 1,
+      total: pages,
+      avgRequestMs: WESTEND_AVG_REQ_MS,
+    });
     const result = await fetchPortfolioPage(session, info.portfolioUrl, page);
     expected = result.total ?? expected;
     const before = byId.size;
@@ -126,21 +152,45 @@ const estimateUploadDates = (
  */
 export const collectDataset = async (
   onProgress: OnProgress,
-  previous: Dataset | null
+  previous: Dataset | null,
+  signal?: AbortSignal
 ): Promise<Dataset> => {
-  const data = await collectSalesAndPortfolio(onProgress);
+  throwIfAborted(signal);
+  const partial = await loadPartialSync();
+  const data =
+    partial?.salesAndPortfolio ??
+    (await collectSalesAndPortfolio(onProgress, signal));
+  if (!partial?.salesAndPortfolio) {
+    await savePartialSync({
+      updatedAt: Date.now(),
+      salesAndPortfolio: data,
+      fetchedShoots: partial?.fetchedShoots,
+    });
+  }
   const { shoots, error } = await collectShoots(
     previous?.shoots ?? [],
-    (step, done, total) => onProgress({ step, done, total })
+    (step, done, total, avgRequestMs) =>
+      onProgress({ step, done, total, avgRequestMs }),
+    signal,
+    partial?.fetchedShoots,
+    async (fetchedShoots) => {
+      await savePartialSync({
+        updatedAt: Date.now(),
+        salesAndPortfolio: data,
+        fetchedShoots,
+      });
+    }
   );
+  await clearPartialSync();
   return { ...data, shoots, shootsError: error };
 };
 
 const collectSalesAndPortfolio = async (
-  onProgress: OnProgress
+  onProgress: OnProgress,
+  signal?: AbortSignal
 ): Promise<Omit<Dataset, 'shoots' | 'shootsError'>> => {
   onProgress({ step: 'connect', done: 0, total: 1 });
-  const session = await openWestendSession();
+  const session = await openWestendSession(signal);
 
   try {
     const info = await fetchDashboard(session);
