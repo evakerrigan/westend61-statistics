@@ -57,7 +57,7 @@ export const en = {
   'stats.acceptanceRate': 'Acceptance rate',
   'stats.acceptanceSub': '{accepted} of {total}',
   'stats.acceptanceHint':
-    'Shoots: {shoots} · Uploaded: {submitted} · Accepted: {accepted} · Rejected: {rejected}',
+    'Total shoots submitted: {shoots}\nTotal files submitted: {submitted}\nSelected: {accepted}\nRejected: {rejected}',
   'stats.mismatch':
     'Westend61 shows lifetime image earnings of {total}, but {collected} was collected ({diff} difference). Try updating again.',
   'stats.unmatched':
@@ -242,7 +242,7 @@ export const ru: Messages = {
   'stats.acceptanceRate': 'Приёмка портфеля',
   'stats.acceptanceSub': '{accepted} из {total}',
   'stats.acceptanceHint':
-    'Съёмок: {shoots} · Всего файлов: {submitted} · Принято: {accepted} · Отклонено: {rejected}',
+    'Всего съёмок отправлено: {shoots}\nВсего файлов отправлено: {submitted}\nВыбрано стоком: {accepted}\nОтклонено: {rejected}',
   'stats.mismatch':
     'Westend61 показывает общий доход с фото {total}, а собрано {collected} (разница {diff}). Попробуйте обновить данные ещё раз.',
   'stats.unmatched':

@@ -152,22 +152,23 @@ export const collectShoots = async (
         shoots.push(...prevSystem);
         for (const s of prevSystem) {
           submissionStats.shoots++;
-          submissionStats.submitted += s.submittedCount ?? s.acceptedCount;
+          submissionStats.submitted += Math.max(
+            s.submittedCount ?? 0,
+            s.acceptedCount + (s.rejectedCount ?? 0)
+          );
           submissionStats.accepted += s.acceptedCount;
           submissionStats.rejected += s.rejectedCount ?? 0;
         }
         continue;
       }
       for (const s of list) {
-        if (
-          s.state !== 'WITHDRAWN' &&
-          (s.acceptedCount > 0 || s.rejectedCount > 0)
-        ) {
-          submissionStats.shoots++;
-          submissionStats.submitted += s.submittedCount;
-          submissionStats.accepted += s.acceptedCount;
-          submissionStats.rejected += s.rejectedCount;
-        }
+        submissionStats.shoots++;
+        submissionStats.submitted += Math.max(
+          s.submittedCount,
+          s.acceptedCount + s.rejectedCount
+        );
+        submissionStats.accepted += s.acceptedCount;
+        submissionStats.rejected += s.rejectedCount;
       }
       for (const s of list.filter(isShootSubmission)) {
         const id = shootId(system, s.number);
