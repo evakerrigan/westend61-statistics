@@ -5,15 +5,20 @@ import { useI18n } from '@/hooks/use-i18n';
 import { clearAllData } from '@/lib/storage';
 import styles from './clear-data.module.scss';
 
+type ClearDataProps = {
+  disabled?: boolean;
+};
+
 /**
  * Wipes everything the extension stored in this browser — e.g. after using it
  * on someone else's computer — then reloads into a clean state.
  */
-export const ClearData = () => {
+export const ClearData = ({ disabled = false }: ClearDataProps) => {
   const { t } = useI18n();
   const [confirming, setConfirming] = useState(false);
 
   const handleDelete = async () => {
+    if (disabled) return;
     await clearAllData();
     window.location.reload();
   };
@@ -23,6 +28,7 @@ export const ClearData = () => {
       <button
         type="button"
         className={styles.clearData__button}
+        disabled={disabled}
         onClick={() => setConfirming(true)}
       >
         {t('data.deleteAll')}

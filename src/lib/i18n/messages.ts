@@ -35,6 +35,8 @@ export const en = {
   'sync.errorHttp': 'Westend61 responded with error {status}.',
   'sync.errorFormat':
     'Westend61 pages look different than expected — the site may have changed. Please tell the author.',
+  'sync.errorConcurrent':
+    'Another dashboard tab is already updating data. Wait for it to finish.',
   'progress.connect': 'Connecting to Westend61',
   'progress.sales': 'Sales',
   'progress.portfolio': 'Portfolio',
@@ -220,6 +222,8 @@ export const ru: Messages = {
   'sync.errorHttp': 'Westend61 ответил ошибкой {status}.',
   'sync.errorFormat':
     'Страницы Westend61 выглядят не так, как ожидалось — возможно, сайт изменился. Напишите, пожалуйста, автору.',
+  'sync.errorConcurrent':
+    'Обновление уже запущено в другой вкладке. Дождитесь его завершения.',
   'progress.connect': 'Подключаюсь к Westend61',
   'progress.sales': 'Продажи',
   'progress.portfolio': 'Портфолио',

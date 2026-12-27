@@ -10,19 +10,34 @@ export const DashboardRoute = () => {
   const { t } = useI18n();
   const [dataset, setDataset] = useState<Dataset | null>(null);
   const [loaded, setLoaded] = useState(false);
+  const [isSyncing, setIsSyncing] = useState(false);
 
   useEffect(() => {
-    loadDataset().then((stored) => {
-      setDataset(stored);
-      setLoaded(true);
-    });
+    let active = true;
+    loadDataset()
+      .then((stored) => {
+        if (!active) return;
+        setDataset(stored);
+        setLoaded(true);
+      })
+      .catch(() => {
+        if (active) setLoaded(true);
+      });
+    return () => {
+      active = false;
+    };
   }, []);
 
   return (
     <div className={styles.dashboard}>
-      <SyncPanel dataset={dataset} onSynced={setDataset} />
+      <SyncPanel
+        dataset={dataset}
+        loaded={loaded}
+        onSynced={setDataset}
+        onSyncingChange={setIsSyncing}
+      />
       {loaded && dataset && <StatsView dataset={dataset} />}
-      {loaded && dataset && <ClearData />}
+      {loaded && dataset && <ClearData disabled={isSyncing} />}
       {loaded && !dataset && (
         <div className={styles.dashboard__empty}>
           <p>{t('dashboard.empty')}</p>

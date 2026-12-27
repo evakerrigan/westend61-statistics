@@ -190,6 +190,8 @@ export const parseSubmissionPhotos = (doc: Document): string[] => {
   return [...ids];
 };
 
+const MAX_SUBMISSION_OFFSET = 50_000;
+
 export const fetchSubmissionList = async (
   session: WestendSession,
   system: SubmissionSystem
@@ -203,12 +205,12 @@ export const fetchSubmissionList = async (
     const before = all.size;
     for (const s of page.submissions) all.set(s.number, s);
     offset += page.submissions.length;
-    const done =
-      all.size === before ||
-      page.total === null ||
-      all.size >= page.total ||
-      offset > 10_000;
-    if (done) break;
+    if (all.size === before || page.total === null || all.size >= page.total) {
+      break;
+    }
+    if (offset > MAX_SUBMISSION_OFFSET) {
+      throw new WestendFormatError('submission list exceeded pagination limit');
+    }
   }
   return [...all.values()];
 };

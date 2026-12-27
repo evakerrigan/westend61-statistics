@@ -1,12 +1,9 @@
-import {
-  clearPartialSync,
-  loadPartialSync,
-  savePartialSync,
-} from '@/lib/storage';
+import { loadPartialSync, savePartialSync } from '@/lib/storage';
 import {
   openWestendSession,
   throwIfAborted,
   WESTEND_AVG_REQ_MS,
+  WestendFormatError,
 } from '@/lib/westend-client';
 import type { Dataset, PortfolioItem, Product, Sale } from '@/types/westend';
 import {
@@ -42,8 +39,8 @@ type OnProgress = (progress: SyncProgress) => void;
 
 // Safety limits, far above any real portfolio: stop instead of looping if
 // the site ever ignores the page parameters.
-const MAX_REVENUE_PAGES = 200;
-const MAX_PORTFOLIO_PAGES = 100;
+const MAX_REVENUE_PAGES = 1000;
+const MAX_PORTFOLIO_PAGES = 500;
 // Used when the dashboard shows no contract start.
 const FALLBACK_START_YEAR = 2010;
 
@@ -77,7 +74,12 @@ const fetchAllSales = async (
   });
   const first = await fetchRevenuePage(session, query);
   const rows: RevenueRow[] = [...first.rows];
-  const pages = Math.min(first.pageCount, MAX_REVENUE_PAGES);
+  if (first.pageCount > MAX_REVENUE_PAGES) {
+    throw new WestendFormatError(
+      `sales page count ${first.pageCount} exceeds limit ${MAX_REVENUE_PAGES}`
+    );
+  }
+  const pages = first.pageCount;
   for (let page = 2; page <= pages; page++) {
     onProgress({
       step: 'sales',
@@ -114,6 +116,11 @@ const fetchPortfolio = async (
     const before = byId.size;
     for (const item of result.items) byId.set(item.id, item);
     if (byId.size === before || (expected && byId.size >= expected)) break;
+    if (page === MAX_PORTFOLIO_PAGES) {
+      throw new WestendFormatError(
+        `portfolio exceeded ${MAX_PORTFOLIO_PAGES} pages`
+      );
+    }
   }
   return [...byId.values()];
 };
@@ -156,19 +163,34 @@ export const collectDataset = async (
   signal?: AbortSignal
 ): Promise<Dataset> => {
   throwIfAborted(signal);
-  const partial = await loadPartialSync();
+  const rawPartial = await loadPartialSync();
+  const partial =
+    rawPartial?.salesAndPortfolio &&
+    (!previous?.providerUuid ||
+      !rawPartial.providerUuid ||
+      rawPartial.providerUuid === previous.providerUuid)
+      ? rawPartial
+      : null;
   const data =
     partial?.salesAndPortfolio ??
     (await collectSalesAndPortfolio(onProgress, signal));
+  const providerUuid = data.providerUuid ?? partial?.providerUuid;
   if (!partial?.salesAndPortfolio) {
     await savePartialSync({
       updatedAt: Date.now(),
+      providerUuid,
       salesAndPortfolio: data,
       fetchedShoots: partial?.fetchedShoots,
     });
   }
+  const previousShoots =
+    previous?.providerUuid &&
+    providerUuid &&
+    previous.providerUuid !== providerUuid
+      ? []
+      : (previous?.shoots ?? []);
   const { shoots, submissionStats, error } = await collectShoots(
-    previous?.shoots ?? [],
+    previousShoots,
     (step, done, total, avgRequestMs) =>
       onProgress({ step, done, total, avgRequestMs }),
     signal,
@@ -176,12 +198,12 @@ export const collectDataset = async (
     async (fetchedShoots) => {
       await savePartialSync({
         updatedAt: Date.now(),
+        providerUuid,
         salesAndPortfolio: data,
         fetchedShoots,
       });
     }
   );
-  await clearPartialSync();
   return { ...data, shoots, submissionStats, shootsError: error };
 };
 
@@ -232,6 +254,7 @@ const collectSalesAndPortfolio = async (
 
     const collected = round(rows.reduce((sum, r) => sum + r.amount, 0));
     return {
+      providerUuid: info.providerUuid,
       syncedAt: new Date().toISOString(),
       westendTotal: info.imageRevenue ?? collected,
       portfolioSize: info.imagesOnline ?? portfolio.length,

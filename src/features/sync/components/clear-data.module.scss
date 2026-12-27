@@ -12,9 +12,14 @@
     color: $danger-color;
     font-size: 12px;
 
-    &:hover {
+    &:hover:not(:disabled) {
       background: $danger-color-bg !important;
       border-color: $danger-color !important;
+    }
+
+    &:disabled {
+      opacity: 0.5;
+      cursor: not-allowed;
     }
 
     &:focus-visible {

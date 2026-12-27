@@ -17,6 +17,8 @@ const WESTEND_TAB_PATH = '/photographers/dashboard?lang=en';
 // them, to keep the load on Westend61 low.
 const REQUEST_DELAY_MIN_MS = 1000;
 const REQUEST_DELAY_MAX_MS = 2000;
+const TAB_LOAD_TIMEOUT_MS = 30_000;
+const REQUEST_TIMEOUT_MS = 45_000;
 export const WESTEND_AVG_REQ_MS =
   (REQUEST_DELAY_MIN_MS + REQUEST_DELAY_MAX_MS) / 2 + 350;
 
@@ -91,16 +93,103 @@ const pause = (signal?: AbortSignal) =>
     signal
   );
 
-const waitForTabLoad = (tabId: number) =>
-  new Promise<void>((resolve) => {
-    const listener = (id: number, info: chrome.tabs.OnUpdatedInfo) => {
-      if (id === tabId && info.status === 'complete') {
-        chrome.tabs.onUpdated.removeListener(listener);
-        resolve();
-      }
+const waitForTabLoad = (tabId: number, signal?: AbortSignal) => {
+  if (signal?.aborted) return Promise.reject(new SyncPausedError());
+
+  return new Promise<void>((resolve, reject) => {
+    let settled = false;
+
+    const cleanup = () => {
+      clearTimeout(timer);
+      chrome.tabs.onUpdated.removeListener(onUpdated);
+      chrome.tabs.onRemoved.removeListener(onRemoved);
+      signal?.removeEventListener('abort', onAbort);
     };
-    chrome.tabs.onUpdated.addListener(listener);
+
+    const finish = (err?: unknown) => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      if (err !== undefined) reject(err);
+      else resolve();
+    };
+
+    const onUpdated = (id: number, info: chrome.tabs.OnUpdatedInfo) => {
+      if (id === tabId && info.status === 'complete') finish();
+    };
+
+    const onRemoved = (id: number) => {
+      if (id === tabId) finish(new Error('Westend61 tab was closed'));
+    };
+
+    const onAbort = () => finish(new SyncPausedError());
+
+    const timer = setTimeout(
+      () => finish(new Error('Timed out waiting for Westend61 tab to load')),
+      TAB_LOAD_TIMEOUT_MS
+    );
+
+    chrome.tabs.onUpdated.addListener(onUpdated);
+    chrome.tabs.onRemoved.addListener(onRemoved);
+    signal?.addEventListener('abort', onAbort, { once: true });
+
+    // Handle the case where the tab already completed before listeners attached.
+    chrome.tabs
+      .get(tabId)
+      .then((tab) => {
+        if (tab.status === 'complete') finish();
+      })
+      .catch(() => finish(new Error('Westend61 tab was closed')));
   });
+};
+
+const raceWithSignalAndTimeout = <T>(
+  promise: Promise<T>,
+  timeoutMs: number,
+  signal?: AbortSignal
+): Promise<T> => {
+  if (signal?.aborted) return Promise.reject(new SyncPausedError());
+
+  return new Promise<T>((resolve, reject) => {
+    let settled = false;
+
+    const cleanup = () => {
+      clearTimeout(timer);
+      signal?.removeEventListener('abort', onAbort);
+    };
+
+    const onAbort = () => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      reject(new SyncPausedError());
+    };
+
+    const timer = setTimeout(() => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      reject(new Error('Westend61 request timed out'));
+    }, timeoutMs);
+
+    signal?.addEventListener('abort', onAbort, { once: true });
+
+    promise.then(
+      (value) => {
+        if (settled) return;
+        settled = true;
+        cleanup();
+        resolve(value);
+      },
+      (err) => {
+        if (settled) return;
+        settled = true;
+        cleanup();
+        reject(err);
+      }
+    );
+  });
+};
 
 export type WestendSession = {
   /** Loads an HTML page and parses it. */
@@ -147,7 +236,7 @@ export const openSession = async (
     tabId = tab.id!;
     createdTab = true;
     try {
-      await waitForTabLoad(tabId);
+      await waitForTabLoad(tabId, signal);
       throwIfAborted(signal);
       // Not logged in there: the site sent the tab to a login page elsewhere,
       // where the requests below would not reach.
@@ -165,19 +254,28 @@ export const openSession = async (
 
   const get = async (path: string, accept: string) => {
     throwIfAborted(signal);
-    const [injection] = await chrome.scripting.executeScript({
-      target: { tabId: targetTabId },
-      world: 'MAIN',
-      args: [path, accept],
-      // Runs inside the Westend61 page: must be self-contained.
-      func: async (url: string, acceptHeader: string) => {
-        const res = await fetch(url, {
-          credentials: 'same-origin',
-          headers: { Accept: acceptHeader },
-        });
-        return { status: res.status, url: res.url, text: await res.text() };
-      },
-    });
+    const [injection] = await raceWithSignalAndTimeout(
+      chrome.scripting.executeScript({
+        target: { tabId: targetTabId },
+        world: 'MAIN',
+        args: [path, accept, REQUEST_TIMEOUT_MS - 5000],
+        // Runs inside the Westend61 page: must be self-contained.
+        func: async (url: string, acceptHeader: string, timeoutMs: number) => {
+          const fetchSignal =
+            typeof AbortSignal !== 'undefined' && 'timeout' in AbortSignal
+              ? AbortSignal.timeout(timeoutMs)
+              : undefined;
+          const res = await fetch(url, {
+            credentials: 'same-origin',
+            headers: { Accept: acceptHeader },
+            signal: fetchSignal,
+          });
+          return { status: res.status, url: res.url, text: await res.text() };
+        },
+      }),
+      REQUEST_TIMEOUT_MS,
+      signal
+    );
 
     await pause(signal);
 
@@ -211,7 +309,8 @@ export const openSession = async (
   };
 
   const close = async () => {
-    if (createdTab) await chrome.tabs.remove(targetTabId);
+    if (createdTab)
+      await chrome.tabs.remove(targetTabId).catch(() => undefined);
   };
 
   return { getPage, getJson, close };

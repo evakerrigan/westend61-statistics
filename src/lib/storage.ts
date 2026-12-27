@@ -11,11 +11,19 @@ const SHOOT_MERGES_KEY = 'shootMerges';
 const HIDDEN_CHART_YEARS_KEY = 'hiddenChartYears';
 const PARTIAL_SYNC_KEY = 'partialSync';
 const PARTIAL_SYNC_TTL_MS = 7 * 24 * 60 * 60 * 1000;
+const SYNC_LOCK_KEY = 'syncLock';
+const SYNC_LOCK_TTL_MS = 2 * 60 * 1000;
 
 export type WestendPartialSync = {
   updatedAt: number;
+  providerUuid?: string;
   salesAndPortfolio?: Omit<Dataset, 'shoots' | 'shootsError'>;
   fetchedShoots?: Record<string, string[]>;
+};
+
+type SyncLock = {
+  ownerId: string;
+  updatedAt: number;
 };
 
 // Outside the extension (plain `npm run dev`) chrome.storage is unavailable,
@@ -87,6 +95,43 @@ export const clearPartialSync = async (): Promise<void> => {
     localStorage.removeItem(PARTIAL_SYNC_KEY);
   } catch {
     // Storage unavailable.
+  }
+};
+
+export const acquireSyncLock = async (ownerId: string): Promise<boolean> => {
+  const existing = await read<SyncLock>(SYNC_LOCK_KEY);
+  if (
+    existing &&
+    existing.ownerId !== ownerId &&
+    Date.now() - existing.updatedAt < SYNC_LOCK_TTL_MS
+  ) {
+    return false;
+  }
+  await write(SYNC_LOCK_KEY, { ownerId, updatedAt: Date.now() });
+  return true;
+};
+
+export const refreshSyncLock = async (ownerId: string): Promise<void> => {
+  const existing = await read<SyncLock>(SYNC_LOCK_KEY);
+  if (!existing || existing.ownerId === ownerId) {
+    await write(SYNC_LOCK_KEY, { ownerId, updatedAt: Date.now() });
+  }
+};
+
+export const releaseSyncLock = async (ownerId: string): Promise<void> => {
+  try {
+    const existing = await read<SyncLock>(SYNC_LOCK_KEY);
+    if (existing && existing.ownerId !== ownerId) return;
+    if (hasChromeStorage()) {
+      await chrome.storage.local.remove(SYNC_LOCK_KEY);
+    }
+    try {
+      localStorage.removeItem(SYNC_LOCK_KEY);
+    } catch {
+      // Storage unavailable.
+    }
+  } catch {
+    // Ignore cleanup errors.
   }
 };
 

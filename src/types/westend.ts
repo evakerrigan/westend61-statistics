@@ -97,6 +97,8 @@ export type SubmissionStats = {
 };
 
 export type Dataset = {
+  /** Westend61 photographer UUID, used to isolate accounts. */
+  providerUuid?: string;
   /** ISO timestamp of the last successful sync. */
   syncedAt: string;
   /** Lifetime image earnings as shown on the dashboard, to check completeness. */
